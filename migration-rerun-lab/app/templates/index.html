@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>迁移断点重跑实验台</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 980px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  fieldset { border: 1px solid #ccc; border-radius: 8px; margin-bottom: 1rem; }
+  legend { font-weight: 600; }
+  textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 13px; box-sizing: border-box; }
+  pre { background: #f6f8fa; padding: .5rem; border-radius: 6px; overflow: auto; font-size: 12px; }
+  button { padding: .5rem 1.4rem; font-size: 15px; cursor: pointer; }
+  .hint { color: #666; font-size: 13px; }
+  label { display: block; margin: .3rem 0; }
+</style>
+</head>
+<body>
+<h1>迁移断点重跑实验台</h1>
+<p class="hint">
+  选择一组 SQL 迁移和若干断点。每个断点：先逐步独立提交到该步后断开，
+  再<b>另开连接从头重跑</b>整组 SQL，最后与同一基线的正常对照库对比表结构与数据。
+  各断点使用独立临时库互不影响，整轮最多同时占用两个临时库，结束后全部回收。
+</p>
+<form method="post" action="/run">
+  <fieldset>
+    <legend>1. 选择迁移组</legend>
+    {% for s in samples %}
+    <label>
+      <input type="radio" name="sample" value="{{ s.id }}" {% if loop.first %}checked{% endif %}>
+      <b>{{ s.id }}</b>{% if s.description %} — {{ s.description }}{% endif %}
+    </label>
+    <details>
+      <summary>查看 {{ s.steps|length }} 个步骤</summary>
+      {% for st in s.steps %}
+      <p><b>第 {{ loop.index }} 步：{{ st.name }}</b></p>
+      <pre>{{ st.sql }}</pre>
+      {% endfor %}
+    </details>
+    {% endfor %}
+    <label>
+      <input type="radio" name="sample" value="__custom__">
+      <b>自定义</b>（用 <code>-- @step 名称</code> 标记行切分步骤）
+    </label>
+    <textarea name="custom_steps" rows="8" placeholder="-- @step 01_create
+CREATE TABLE device_ledger (id serial PRIMARY KEY, asset_no text);
+
+-- @step 02_seed
+INSERT INTO device_ledger (asset_no) VALUES ('A-1001');"></textarea>
+  </fieldset>
+  <fieldset>
+    <legend>2. 基线 SQL（可选）</legend>
+    <p class="hint">所有临时库在执行迁移步骤前，先各自提交一次该基线，保证对照与重跑从同一基线出发。</p>
+    <textarea name="baseline_sql" rows="3" placeholder="CREATE SCHEMA legacy; （可留空）"></textarea>
+  </fieldset>
+  <fieldset>
+    <legend>3. 断点（逗号分隔的步骤号）</legend>
+    <input name="breakpoints" value="1,2,3" size="30">
+    <p class="hint">断点 k 表示：提交完第 k 步后断开，再从头重跑整组 SQL。</p>
+  </fieldset>
+  <button type="submit">开始整轮实验</button>
+</form>
+</body>
+</html>

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实验结果 {{ r.token }}</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 980px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  table { border-collapse: collapse; margin: .5rem 0 1rem; font-size: 13px; }
+  th, td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; }
+  th { background: #f0f0f0; }
+  pre { background: #f6f8fa; padding: .5rem; border-radius: 6px; overflow: auto; font-size: 12px; }
+  .badge { display: inline-block; padding: .25rem .7rem; border-radius: 6px; font-weight: 600; }
+  .ok { background: #dafbe1; color: #116d2f; }
+  .err { background: #ffebe9; color: #a40e26; }
+  .diff { background: #fff8c5; color: #7a5b00; }
+  .hint { color: #666; font-size: 13px; }
+  li.errline { color: #a40e26; }
+</style>
+</head>
+<body>
+<h1>实验结果 <small class="hint">token {{ r.token }}</small></h1>
+<p><a href="/">← 再来一轮</a></p>
+
+<h2>对照运行（同一基线，正常跑一遍）</h2>
+{% if r.control.baseline %}
+<p>基线：{% if r.control.baseline.ok %}✅ 已提交{% else %}❌ {{ r.control.baseline.error }}{% endif %}</p>
+{% endif %}
+<ol>
+  {% for s in r.control.steps %}
+  <li {% if not s.ok %}class="errline"{% endif %}>
+    {{ s.name }} — {% if s.ok %}✅ 已提交{% else %}❌ {{ s.error }}{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+
+{% if r.aborted %}
+<p><span class="badge err">对照运行失败，整轮中止</span></p>
+{% else %}
+{% for bp in r.breakpoints %}
+<hr>
+<h2>断点 {{ bp.breakpoint }}：提交到第 {{ bp.breakpoint }} 步后断开重跑</h2>
+<h3>阶段一：逐步提交到断点</h3>
+<ol>
+  {% for s in bp.phase1 %}
+  <li {% if not s.ok %}class="errline"{% endif %}>
+    {{ s.name }} — {% if s.ok %}✅ 已提交{% else %}❌ {{ s.error }}{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+
+{% if bp.verdict == 'setup_failed' %}
+<p><span class="badge err">阶段一失败，跳过重跑</span></p>
+{% else %}
+<h3>阶段二：另开连接从头重跑</h3>
+<ol>
+  {% for s in bp.rerun %}
+  <li {% if not s.ok %}class="errline"{% endif %}>
+    {% if s.ok %}✅ {{ s.name }}{% else %}❌ <b>第 {{ s.step }} 步「{{ s.name }}」</b>：{{ s.error }}{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+
+{% if bp.verdict == 'error' %}
+<p><span class="badge err">重跑报错：首个失败为第 {{ bp.first_error.step }} 步「{{ bp.first_error.name }}」</span></p>
+<pre>{{ bp.first_error.error }}</pre>
+{% elif bp.verdict == 'differs' %}
+<p><span class="badge diff">重跑成功，但与对照结果不一致</span></p>
+{% set d = bp.diff %}
+{% if d.tables_only_in_control or d.tables_only_in_rerun %}
+<h4>表差异</h4>
+<ul>
+  {% for t in d.tables_only_in_control %}<li>仅对照库有表：<code>{{ t }}</code></li>{% endfor %}
+  {% for t in d.tables_only_in_rerun %}<li>仅重跑库有表：<code>{{ t }}</code></li>{% endfor %}
+</ul>
+{% endif %}
+{% if d.column_diffs %}
+<h4>列差异（列名 / 类型）</h4>
+<table>
+  <tr><th>表</th><th>列</th><th>对照类型</th><th>重跑类型</th></tr>
+  {% for t, cd in d.column_diffs.items() %}
+  {% for c in cd.only_in_control %}<tr><td>{{ t }}</td><td>{{ c.column }}</td><td>{{ c.type }}</td><td>（缺失）</td></tr>{% endfor %}
+  {% for c in cd.only_in_rerun %}<tr><td>{{ t }}</td><td>{{ c.column }}</td><td>（缺失）</td><td>{{ c.type }}</td></tr>{% endfor %}
+  {% for c in cd.type_mismatch %}<tr><td>{{ t }}</td><td>{{ c.column }}</td><td>{{ c.control_type }}</td><td>{{ c.rerun_type }}</td></tr>{% endfor %}
+  {% endfor %}
+</table>
+{% endif %}
+{% if d.data_diffs %}
+<h4>数据差异（按主键对比）</h4>
+{% for t, dd in d.data_diffs.items() %}
+<h5>
+  表 <code>{{ t }}</code>
+  {% if dd.pk %}（主键：{{ dd.pk|join(', ') }}）{% else %}（无主键，按整行多重集对比）{% endif %}
+  — 对照 {{ dd.control_rows }} 行 / 重跑 {{ dd.rerun_rows }} 行
+</h5>
+{% if dd.value_diffs %}
+<table>
+  <tr><th>主键</th><th>列</th><th>对照值</th><th>重跑值</th></tr>
+  {% for v in dd.value_diffs %}
+  <tr><td>{{ v.pk }}</td><td>{{ v.column }}</td><td>{{ v.control }}</td><td>{{ v.rerun }}</td></tr>
+  {% endfor %}
+</table>
+{% if dd.value_diffs_total > dd.value_diffs|length %}
+<p class="hint">仅显示前 {{ dd.value_diffs|length }} 条，共 {{ dd.value_diffs_total }} 条</p>
+{% endif %}
+{% endif %}
+{% if dd.missing_in_rerun %}
+<p>重跑缺失 {{ dd.missing_in_rerun_total }} 行：</p>
+<ul>{% for row in dd.missing_in_rerun %}<li><code>{{ row }}</code></li>{% endfor %}</ul>
+{% endif %}
+{% if dd.extra_in_rerun %}
+<p>重跑多出 {{ dd.extra_in_rerun_total }} 行：</p>
+<ul>{% for row in dd.extra_in_rerun %}<li><code>{{ row }}</code></li>{% endfor %}</ul>
+{% endif %}
+{% endfor %}
+{% endif %}
+{% else %}
+<p><span class="badge ok">重跑成功，结果与对照完全一致</span></p>
+{% endif %}
+{% endif %}
+{% endfor %}
+{% endif %}
+
+<p><a href="/">← 再来一轮</a></p>
+</body>
+</html>

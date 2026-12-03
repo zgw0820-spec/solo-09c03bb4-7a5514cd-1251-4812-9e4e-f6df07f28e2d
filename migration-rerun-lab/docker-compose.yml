@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mrl
+      POSTGRES_PASSWORD: mrl
+      POSTGRES_DB: mrl_admin
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mrl -d mrl_admin"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "5432:5432"
+
+  web:
+    build: ./app
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: mrl
+      PGPASSWORD: mrl
+      PGADMIN_DB: mrl_admin
+      SAMPLES_DIR: /app/samples
+    volumes:
+      - ./samples:/app/samples:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
