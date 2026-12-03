@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设备台账换版演练</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 1080px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  table { border-collapse: collapse; margin: .5rem 0 1rem; font-size: 13px; }
+  th, td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f0f0f0; }
+  fieldset { border: 1px solid #ccc; border-radius: 8px; margin-bottom: 1rem; padding: .6rem 1rem 1rem; }
+  legend { font-weight: 600; }
+  input[type=text], input[type=number] { padding: .3rem; }
+  button { padding: .45rem 1.2rem; font-size: 14px; cursor: pointer; }
+  .hint { color: #666; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .badge { display: inline-block; padding: .25rem .7rem; border-radius: 6px; font-weight: 600; }
+  .ok { background: #dafbe1; color: #116d2f; }
+  .err { background: #ffebe9; color: #a40e26; }
+  .warn { background: #fff8c5; color: #7a5b00; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: .4rem 1rem 1rem; margin-bottom: 1rem; }
+  .mono { font-family: ui-monospace, monospace; }
+  ul.plain { margin: .3rem 0; padding-left: 1.2rem; }
+  .small { font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>设备台账换版演练</h1>
+<p class="hint">
+  现行台账与候选台账（设备号、站点）预置在 PostgreSQL；巡检表通过外键引用现行台账，
+  设备详情视图从现行台账出数。换版在单个事务内把巡检外键与视图切到候选台账。
+  登记和换版可在不同标签页同时发起：换版会等待已持锁的登记提交后再判定冲突。
+</p>
+<p><a href="/">迁移断点重跑实验台</a></p>
+
+<div class="grid">
+  <form method="post" action="/switch/register">
+    <fieldset>
+      <legend>按设备号登记巡检</legend>
+      <label>设备号 <input type="text" name="device_no" value="A-1002" size="14" required></label>
+      <label>备注 <input type="text" name="note" value="例行巡检" size="22"></label>
+      <label>持锁等待（毫秒，预演用）
+        <input type="number" name="hold_ms" value="0" min="0" max="30000" step="100" size="8">
+      </label>
+      <p class="hint">提交后的事务在完成前持有巡检表写锁，可让换版观察到锁等待。</p>
+      <button type="submit">登记巡检</button>
+    </fieldset>
+  </form>
+
+  <form method="post" action="/switch/apply">
+    <fieldset>
+      <legend>启用候选版台账</legend>
+      <label>持锁等待（毫秒，预演用）
+        <input type="number" name="hold_ms" value="0" min="0" max="30000" step="100" size="8">
+      </label>
+      <p class="hint">
+        换版事务先锁定巡检表与两张台账；等待其他事务的时间计入页面显示的总用时。
+        已提交巡检引用了新版缺失的设备时整体回滚，并列出设备号。
+      </p>
+      <button type="submit">启用候选版</button>
+    </fieldset>
+  </form>
+</div>
+
+{% if switch_result %}
+{% set r = switch_result %}
+<div class="card">
+  <h3>换版结果</h3>
+  {% if r.ok %}
+  <p><span class="badge ok">换版成功</span></p>
+  <p>总用时 <b>{{ '%.1f'|format(r.elapsed_ms) }} ms</b>
+     （其中等待其他事务 <b>{{ '%.1f'|format(r.lock_wait_ms) }} ms</b>）；
+     保留巡检 <b>{{ r.preserved_inspections }}</b> 条。
+     原视图与巡检外键现在都以新版台账为准。</p>
+  {% elif r.code == 'conflict' %}
+  <p><span class="badge err">换版被拒绝，已整体回滚</span></p>
+  <p>{{ r.error }}：</p>
+  <ul class="plain mono">
+    {% for d in r.missing_devices %}<li>{{ d }}</li>{% endfor %}
+  </ul>
+  <p>总用时 <b>{{ '%.1f'|format(r.elapsed_ms or 0) }} ms</b>
+     （其中等待其他事务 <b>{{ '%.1f'|format(r.lock_wait_ms or 0) }} ms</b>）。
+     旧台账、视图与外键保持原样。</p>
+  {% else %}
+  <p><span class="badge err">换版失败</span></p>
+  <p>{{ r.error }}</p>
+  {% if r.elapsed_ms %}<p>总用时 <b>{{ '%.1f'|format(r.elapsed_ms) }} ms</b></p>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+{% if register_result %}
+{% set r = register_result %}
+<div class="card">
+  <h3>登记结果</h3>
+  {% if r.ok %}
+  <p><span class="badge ok">已登记</span>
+     巡检 #{{ r.inspection_id }}，设备 <span class="mono">{{ r.device_no }}</span>；
+     用时 {{ '%.1f'|format(r.elapsed_ms) }} ms。</p>
+  {% else %}
+  <p><span class="badge err">{{ r.error }}</span></p>
+  {% if r.detail %}<pre class="small">{{ r.detail }}</pre>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>设备详情视图 <span class="mono">switchdemo.device_detail</span>（原视图）</h3>
+  <p class="hint">查询方只依赖这个视图名；换版成功后它从新台账出数，巡检计数保留。</p>
+  <table>
+    <tr><th>设备号</th><th>站点</th><th>巡检次数</th><th>最近巡检</th></tr>
+    {% for row in s.view_rows %}
+    <tr>
+      <td class="mono">{{ row.device_no }}</td>
+      <td>{{ row.site }}</td>
+      <td>{{ row.inspection_count }}</td>
+      <td>{{ row.last_inspected_at or '—' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% if s.candidate %}
+<div class="card">
+  <h3>候选台账（尚未启用）</h3>
+  <p>共 {{ s.candidate.rows|length }} 台设备。</p>
+  <table>
+    <tr><th>设备号</th><th>候选站点</th></tr>
+    {% for row in s.candidate.rows %}
+    <tr><td class="mono">{{ row.device_no }}</td><td>{{ row.site }}</td></tr>
+    {% endfor %}
+  </table>
+  <p>
+    {% if s.candidate.removed %}
+    <span class="badge warn">新版移除</span>
+    <span class="mono">{{ s.candidate.removed|join(', ') }}</span>
+    {% else %}<span class="badge ok">新版未移除设备</span>{% endif %}
+  </p>
+  <p class="hint">
+    新增：{{ s.candidate.added|join(', ') or '—' }}；站点调整：{{ s.candidate.site_changed|join(', ') or '—' }}
+  </p>
+</div>
+{% else %}
+<div class="card">
+  <p><span class="badge ok">候选版已启用</span> 当前界面展示的就是新台账。可重置样例重新演练。</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>已登记巡检（最近 30 条）</h3>
+  <table>
+    <tr><th>#</th><th>设备号</th><th>站点（按现行台账）</th><th>备注</th><th>登记时间</th></tr>
+    {% for row in s.inspections %}
+    <tr>
+      <td>{{ row.id }}</td>
+      <td class="mono">{{ row.device_no }}</td>
+      <td>{{ row.site or '（设备已不在现行台账）' }}</td>
+      <td>{{ row.note }}</td>
+      <td>{{ row.inspected_at }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h3>换版历史（最近 10 次）</h3>
+  <table>
+    <tr><th>#</th><th>时间</th><th>结果</th><th>总用时 (ms)</th><th>等待其他事务 (ms)</th><th>说明</th></tr>
+    {% for h in s.history %}
+    <tr>
+      <td>{{ h.id }}</td>
+      <td>{{ h.attempted_at }}</td>
+      <td>
+        {% if h.outcome == 'success' %}<span class="badge ok">成功</span>
+        {% elif h.outcome == 'conflict' %}<span class="badge err">拒绝</span>
+        {% else %}<span class="badge warn">{{ h.outcome }}</span>{% endif %}
+      </td>
+      <td>{{ '%.1f'|format(h.elapsed_ms) }}</td>
+      <td>{{ '%.1f'|format(h.lock_wait_ms) }}</td>
+      <td>{{ h.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+<form method="post" action="/switch/reset"
+      onsubmit="return confirm('重置会清空巡检与换版历史，并恢复现行/候选台账样例，确定吗？')">
+  <button type="submit">重置演练样例</button>
+</form>
+
+</body>
+</html>

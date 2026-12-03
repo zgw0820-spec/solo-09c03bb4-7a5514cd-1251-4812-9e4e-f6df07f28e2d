@@ -5,6 +5,8 @@ services:
       POSTGRES_USER: mrl
       POSTGRES_PASSWORD: mrl
       POSTGRES_DB: mrl_admin
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/10_switchdemo.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mrl -d mrl_admin"]
       interval: 2s
@@ -22,8 +24,10 @@ services:
       PGPASSWORD: mrl
       PGADMIN_DB: mrl_admin
       SAMPLES_DIR: /app/samples
+      DEMO_SQL_PATH: /app/db/init.sql
     volumes:
       - ./samples:/app/samples:ro
+      - ./db:/app/db:ro
     depends_on:
       db:
         condition: service_healthy

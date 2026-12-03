@@ -8,6 +8,7 @@ from fastapi import Body, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+import demo
 import runner
 from samples_loader import get_sample, load_samples, parse_steps_text
 
@@ -23,6 +24,12 @@ async def lifespan(_app: FastAPI):
             print(f"[startup] 回收遗留临时库: {dropped}")
     except Exception as exc:  # 数据库未就绪不阻断启动
         print(f"[startup][warn] 无法清理遗留临时库: {exc}")
+    try:
+        created = demo.ensure_demo()
+        if created:
+            print("[startup] 已写入换版演练样例（现行/候选台账、巡检表、设备详情视图）")
+    except Exception as exc:  # 数据库未就绪不阻断启动
+        print(f"[startup][warn] 无法初始化换版演练样例: {exc}")
     yield
 
 
@@ -132,3 +139,146 @@ def api_run(payload: dict = Body(...)):
         return runner.run_round(steps, bps, baseline_sql=payload.get("baseline_sql") or "")
     except runner.RoundBusyError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+# ---------------------------------------------------------------------------
+# 换版演练（switchdemo schema）：现行/候选台账 + 巡检表 + 设备详情视图
+# ---------------------------------------------------------------------------
+
+
+def _hold_ms(raw) -> int:
+    try:
+        return max(0, min(int(raw or 0), 30_000))
+    except (TypeError, ValueError):
+        raise ValueError("等待时长应为 0–30000 的整数毫秒") from None
+
+
+def _switch_page(request: Request, *, switch_result=None, register_result=None):
+    return templates.TemplateResponse(
+        "switch.html",
+        {
+            "request": request,
+            "s": demo.state(),
+            "switch_result": switch_result,
+            "register_result": register_result,
+        },
+    )
+
+
+@app.get("/switch", response_class=HTMLResponse)
+def switch_page(request: Request):
+    try:
+        return _switch_page(request)
+    except Exception as exc:
+        return _error_page(500, f"读取换版演练状态失败：{exc}")
+
+
+@app.post("/switch/register", response_class=HTMLResponse)
+def switch_register_form(
+    request: Request,
+    device_no: str = Form(""),
+    note: str = Form(""),
+    hold_ms: str = Form("0"),
+):
+    try:
+        hold = _hold_ms(hold_ms)
+    except ValueError as exc:
+        return _error_page(400, str(exc))
+    result = demo.register(device_no, note, hold)
+    try:
+        return _switch_page(request, register_result=result)
+    except Exception as exc:
+        return _error_page(500, f"登记后读取状态失败：{exc}")
+
+
+@app.post("/switch/apply", response_class=HTMLResponse)
+def switch_apply_form(request: Request, hold_ms: str = Form("0")):
+    try:
+        hold = _hold_ms(hold_ms)
+    except ValueError as exc:
+        return _error_page(400, str(exc))
+    return _run_switch(request, hold)
+
+
+@app.post("/switch/reset", response_class=HTMLResponse)
+def switch_reset_form(request: Request):
+    try:
+        demo.reset_demo()
+    except Exception as exc:
+        return _error_page(500, f"重置失败：{exc}")
+    return _switch_page(request)
+
+
+def _run_switch(request: Request, hold: int):
+    try:
+        result = demo.switch(hold)
+    except demo.SwitchConflict as exc:
+        result = {
+            "ok": False,
+            "code": "conflict",
+            "error": str(exc),
+            "missing_devices": exc.missing_devices,
+            "elapsed_ms": exc.elapsed_ms,
+            "lock_wait_ms": exc.lock_wait_ms,
+        }
+    except Exception as exc:
+        result = {"ok": False, "code": "error", "error": f"换版失败：{exc}"}
+    try:
+        return _switch_page(request, switch_result=result)
+    except Exception as exc:
+        return _error_page(500, f"换版后读取状态失败：{exc}")
+
+
+@app.get("/api/switch/state")
+def api_switch_state():
+    try:
+        return demo.state()
+    except Exception as exc:
+        return JSONResponse({"error": f"读取状态失败：{exc}"}, status_code=500)
+
+
+@app.post("/api/switch/register")
+def api_switch_register(payload: dict = Body(...)):
+    try:
+        hold = _hold_ms(payload.get("hold_ms"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    try:
+        return demo.register(
+            payload.get("device_no") or "", payload.get("note") or "", hold
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.post("/api/switch/apply")
+def api_switch_apply(payload: dict = Body(default={})):
+    try:
+        hold = _hold_ms(payload.get("hold_ms"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    try:
+        return demo.switch(hold)
+    except demo.SwitchConflict as exc:
+        return JSONResponse(
+            {
+                "ok": False,
+                "code": "conflict",
+                "error": str(exc),
+                "missing_devices": exc.missing_devices,
+                "elapsed_ms": exc.elapsed_ms,
+                "lock_wait_ms": exc.lock_wait_ms,
+            },
+            status_code=409,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": f"换版失败：{exc}"}, status_code=500)
+
+
+@app.post("/api/switch/reset")
+def api_switch_reset():
+    try:
+        demo.reset_demo()
+        return demo.state()
+    except Exception as exc:
+        return JSONResponse({"error": f"重置失败：{exc}"}, status_code=500)

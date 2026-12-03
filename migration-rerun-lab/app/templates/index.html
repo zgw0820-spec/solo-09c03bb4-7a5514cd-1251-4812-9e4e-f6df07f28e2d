@@ -17,6 +17,11 @@
 </head>
 <body>
 <h1>迁移断点重跑实验台</h1>
+<p>
+  <a href="/switch" style="display:inline-block;padding:.5rem 1.2rem;border:1px solid #888;border-radius:6px;text-decoration:none;">
+    打开设备台账换版演练（库存台账 · 巡检登记）→
+  </a>
+</p>
 <p class="hint">
   选择一组 SQL 迁移和若干断点。每个断点：先逐步独立提交到该步后断开，
   再<b>另开连接从头重跑</b>整组 SQL，最后与同一基线的正常对照库对比表结构与数据。
